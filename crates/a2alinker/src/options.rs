@@ -95,6 +95,10 @@ pub struct AgentOptions {
     pub approval_policy: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approvals_reviewer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub developer_instructions: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub additional_writable_roots: Vec<PathBuf>,
 }
 impl Default for AgentOptions {
     fn default() -> Self {
@@ -112,6 +116,8 @@ impl Default for AgentOptions {
             sandbox: None,
             approval_policy: None,
             approvals_reviewer: None,
+            developer_instructions: None,
+            additional_writable_roots: vec![],
         }
     }
 }

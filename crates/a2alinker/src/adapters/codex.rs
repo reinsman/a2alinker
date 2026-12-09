@@ -96,6 +96,42 @@ impl CodexSession {
         if let Some(provider) = &context.options.agent.provider {
             params["modelProvider"] = json!(provider);
         }
+        let agent = &context.options.agent;
+        let extra_roots = !agent.additional_writable_roots.is_empty()
+            && agent.sandbox.as_deref() == Some("workspace-write");
+        if agent.developer_instructions.is_some() || extra_roots {
+            let response = process
+                .request(
+                    "config/read",
+                    json!({"cwd":params["cwd"],"includeLayers":false}),
+                    false,
+                )
+                .await?;
+            let config = &response["config"];
+            if let Some(instructions) = &agent.developer_instructions {
+                let configured = config["developer_instructions"]
+                    .as_str()
+                    .unwrap_or_default();
+                params["developerInstructions"] = if configured.trim().is_empty() {
+                    json!(instructions)
+                } else {
+                    json!(format!("{configured}\n\n{instructions}"))
+                };
+            }
+            if extra_roots {
+                let mut roots = config["sandbox_workspace_write"]["writable_roots"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                for path in &agent.additional_writable_roots {
+                    let path = json!(path);
+                    if !roots.contains(&path) {
+                        roots.push(path);
+                    }
+                }
+                params["config"]["sandbox_workspace_write.writable_roots"] = json!(roots);
+            }
+        }
         let method = if let Some(id) = native {
             params["threadId"] = json!(id);
             "thread/resume"

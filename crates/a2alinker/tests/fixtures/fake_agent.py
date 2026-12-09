@@ -38,7 +38,10 @@ if PI:
 STARTUP_TRACE = os.environ.get("A2ALINKER_TEST_TRACE")
 if STARTUP_TRACE:
     with open(STARTUP_TRACE, "a") as f:
-        f.write(json.dumps({"pid": os.getpid(), "startup": {"args": sys.argv[1:], "configHome": str(HOME)}}) + "\n")
+        f.write(json.dumps({"pid": os.getpid(), "startup": {
+            "args": sys.argv[1:], "configHome": str(HOME),
+            "reinSessionInstructions": json.loads(os.environ.get("REIN_PI_SESSION_INSTRUCTIONS", "null")),
+        }}) + "\n")
 
 
 def emit(value):
@@ -185,6 +188,10 @@ for line in sys.stdin:
         response(request)
     elif method == "initialize":
         response(request)
+    elif method == "config/read":
+        fixture_config = pathlib.Path(request["params"]["cwd"]) / ".fixture-codex-config.json"
+        config = json.loads(fixture_config.read_text()) if fixture_config.is_file() else {}
+        response(request, {"config": config})
     elif method == "skills/list":
         skills = []
         for root in [HOME / "skills", pathlib.Path(os.environ["HOME"]) / ".agents/skills", pathlib.Path.cwd() / ".agents/skills", *ROOTS]:
