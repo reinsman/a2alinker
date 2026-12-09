@@ -9,14 +9,16 @@ use tokio::{sync::mpsc, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    AdapterContext, AgentEvent, AgentSession, Interaction, InteractionReply, RunOutcome, ToolEvent,
-    ToolPhase, canonical, process::JsonlProcess,
+    AdapterContext, AgentEvent, AgentSession, Instruction, Interaction, InteractionReply,
+    RunOutcome, ToolEvent, ToolPhase, canonical, process::JsonlProcess,
 };
 
 pub struct CodexSession {
     process: JsonlProcess,
     native_id: String,
     cancel_seconds: u64,
+    instructions: mpsc::Sender<Instruction>,
+    instruction_rx: mpsc::Receiver<Instruction>,
 }
 
 impl CodexSession {
@@ -45,11 +47,48 @@ impl CodexSession {
                 .await?;
         }
         let mut params = json!({"cwd":canonical(&context.options.agent.workspace)?});
+        if context.options.skills.only_explicit {
+            let roots = context
+                .options
+                .skills
+                .directories
+                .iter()
+                .map(|root| root.canonicalize())
+                .collect::<std::io::Result<Vec<_>>>()?;
+            let listing = process.request("skills/list", json!({"cwds":[canonical(&context.options.agent.workspace)?],"forceReload":true}), false).await?;
+            let data = listing["data"]
+                .as_array()
+                .context("Codex skills/list missing data")?;
+            ensure!(
+                !data.is_empty(),
+                "Codex skills/list did not inspect the working directory"
+            );
+            let mut selection = Vec::new();
+            for entry in data {
+                for skill in entry["skills"]
+                    .as_array()
+                    .context("Codex skills/list missing skills")?
+                {
+                    let path = skill["path"].as_str().context("Codex skill missing path")?;
+                    let canonical = std::path::Path::new(path)
+                        .canonicalize()
+                        .unwrap_or_else(|_| path.into());
+                    // shortcut: links outside explicit roots stay disabled; add their target directory when needed.
+                    let enabled = roots.iter().any(|root| canonical.starts_with(root))
+                        && skill["enabled"] != false;
+                    selection.push(json!({"path":path,"enabled":enabled}));
+                }
+            }
+            params["config"] = json!({"skills.config":selection});
+        }
         if let Some(sandbox) = &context.options.agent.sandbox {
             params["sandbox"] = json!(sandbox);
         }
         if let Some(policy) = &context.options.agent.approval_policy {
             params["approvalPolicy"] = json!(policy);
+        }
+        if let Some(reviewer) = &context.options.agent.approvals_reviewer {
+            params["approvalsReviewer"] = json!(reviewer);
         }
         if let Some(model) = &context.options.agent.model {
             params["model"] = json!(model);
@@ -68,10 +107,13 @@ impl CodexSession {
             .as_str()
             .context("Codex did not return a thread id")?
             .to_string();
+        let (instructions, instruction_rx) = mpsc::channel(8);
         Ok(Self {
             process,
             native_id,
             cancel_seconds: context.options.runtime.cancel_timeout_seconds,
+            instructions,
+            instruction_rx,
         })
     }
 }
@@ -83,6 +125,9 @@ impl AgentSession for CodexSession {
     }
     fn is_alive(&mut self) -> bool {
         self.process.is_alive()
+    }
+    fn instructions(&self) -> Option<mpsc::Sender<Instruction>> {
+        Some(self.instructions.clone())
     }
 
     async fn shutdown(&mut self) -> Result<()> {
@@ -125,6 +170,13 @@ impl AgentSession for CodexSession {
                 }
                 _ = tokio::time::sleep_until(deadline), if cancelling => {
                     self.process.terminate(); return Ok(RunOutcome::Canceled);
+                }
+                Some(instruction) = self.instruction_rx.recv(), if !cancelling => {
+                    let result = tokio::time::timeout(Duration::from_secs(10), self.process.request(
+                        "turn/steer", json!({"threadId":self.native_id,"expectedTurnId":turn_id,
+                        "input":[{"type":"text","text":instruction.text}]}), false,
+                    )).await.context("instruction delivery unknown: native response timed out").and_then(|result| result.map(|_| ()));
+                    let _ = instruction.response.send(result);
                 }
                 Some(reply) = replies.recv(), if !pending.is_empty() && !cancelling => {
                     let native_id = pending.remove(&reply.id).context("unknown interaction reply id")?;

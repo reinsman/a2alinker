@@ -9,8 +9,8 @@ use tokio::{sync::mpsc, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    AdapterContext, AgentEvent, AgentSession, Interaction, InteractionReply, RunOutcome, ToolEvent,
-    ToolPhase, process::JsonlProcess,
+    AdapterContext, AgentEvent, AgentSession, Instruction, Interaction, InteractionReply,
+    RunOutcome, ToolEvent, ToolPhase, process::JsonlProcess,
 };
 
 pub struct PiSession {
@@ -18,12 +18,17 @@ pub struct PiSession {
     native_id: String,
     cancel_seconds: u64,
     message_count: u64,
+    instructions: mpsc::Sender<Instruction>,
+    instruction_rx: mpsc::Receiver<Instruction>,
 }
 
 impl PiSession {
     /// 创建/恢复原生会话；新会话的路径由 Pi 决定，此处只握手，不请求模型。
     pub async fn start(context: &AdapterContext, native: Option<&str>) -> Result<Self> {
         let mut args: Vec<String> = vec!["--mode".into(), "rpc".into()];
+        if context.options.skills.only_explicit {
+            args.push("--no-skills".into());
+        }
         if let Some(path) = native {
             // 恢复数据库中的原路径，包括旧版本保存在 storage/sessions 中的文件。
             ensure!(
@@ -62,11 +67,14 @@ impl PiSession {
             .filter(|path| !path.is_empty())
             .context("Pi did not return a persistent sessionFile")?
             .to_owned();
+        let (instructions, instruction_rx) = mpsc::channel(8);
         Ok(Self {
             process,
             native_id,
             cancel_seconds: context.options.runtime.cancel_timeout_seconds,
             message_count: 0,
+            instructions,
+            instruction_rx,
         })
     }
 }
@@ -78,6 +86,9 @@ impl AgentSession for PiSession {
     }
     fn is_alive(&mut self) -> bool {
         self.process.is_alive()
+    }
+    fn instructions(&self) -> Option<mpsc::Sender<Instruction>> {
+        Some(self.instructions.clone())
     }
 
     async fn shutdown(&mut self) -> Result<()> {
@@ -114,6 +125,12 @@ impl AgentSession for PiSession {
                 _ = tokio::time::sleep_until(deadline), if cancelling => {
                     self.process.terminate();
                     return Ok(RunOutcome::Canceled);
+                }
+                Some(instruction) = self.instruction_rx.recv(), if !cancelling => {
+                    let result = tokio::time::timeout(Duration::from_secs(10), self.process.request(
+                        "steer", json!({"message":instruction.text}), true,
+                    )).await.context("instruction delivery unknown: native response timed out").and_then(|result| result.map(|_| ()));
+                    let _ = instruction.response.send(result);
                 }
                 Some(reply) = replies.recv(), if pending.is_some() && !cancelling => {
                     ensure!(pending.as_deref() == Some(&reply.id), "interaction reply id mismatch");

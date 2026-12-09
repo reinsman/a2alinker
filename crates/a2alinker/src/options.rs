@@ -93,6 +93,8 @@ pub struct AgentOptions {
     /// None 沿用 Codex 原生配置；库调用方可显式覆盖。
     pub sandbox: Option<String>,
     pub approval_policy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approvals_reviewer: Option<String>,
 }
 impl Default for AgentOptions {
     fn default() -> Self {
@@ -109,6 +111,7 @@ impl Default for AgentOptions {
             allow_extensions: true,
             sandbox: None,
             approval_policy: None,
+            approvals_reviewer: None,
         }
     }
 }
@@ -118,6 +121,8 @@ impl Default for AgentOptions {
 pub struct SkillsOptions {
     /// 直接交给原生 agent 的附加技能目录；不复制，也不自动禁用其他原生技能。
     pub directories: Vec<PathBuf>,
+    /// Limit the session to explicitly supplied skill roots without changing user configuration.
+    pub only_explicit: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -324,11 +329,13 @@ impl Options {
             );
         }
         ensure!(
-            self.agent
-                .sandbox
-                .as_deref()
-                .is_none_or(|value| ["read-only", "workspace-write"].contains(&value)),
-            "sandbox must be read-only or workspace-write"
+            self.agent.sandbox.as_deref().is_none_or(|value| [
+                "read-only",
+                "workspace-write",
+                "danger-full-access"
+            ]
+            .contains(&value)),
+            "sandbox must be read-only, workspace-write or danger-full-access"
         );
         ensure!(
             self.agent.kind != AgentKind::Pi || self.agent.sandbox.as_deref() != Some("read-only"),
@@ -342,6 +349,13 @@ impl Options {
             ]
             .contains(&value)),
             "unsupported approval_policy"
+        );
+        ensure!(
+            self.agent
+                .approvals_reviewer
+                .as_deref()
+                .is_none_or(|value| matches!(value, "user" | "auto_review")),
+            "approvals_reviewer must be user or auto_review"
         );
         Ok(())
     }

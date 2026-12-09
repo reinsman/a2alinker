@@ -26,6 +26,10 @@ TURN = None
 PENDING = None
 ROOTS = []
 ENABLED = {}
+for arg in sys.argv:
+    if arg.startswith("skills.config="):
+        for path, enabled in re.findall(r'\{path=("(?:\\.|[^"])*"),enabled=(true|false)\}', arg):
+            ENABLED[json.loads(path)] = enabled == "true"
 HOME = pathlib.Path(os.environ.get("PI_CODING_AGENT_DIR" if PI else "CODEX_HOME") or
                     pathlib.Path(os.environ["HOME"]) / (".pi/agent" if PI else ".codex"))
 if PI:
@@ -183,7 +187,7 @@ for line in sys.stdin:
         response(request)
     elif method == "skills/list":
         skills = []
-        for root in [HOME / "skills", *ROOTS]:
+        for root in [HOME / "skills", pathlib.Path(os.environ["HOME"]) / ".agents/skills", pathlib.Path.cwd() / ".agents/skills", *ROOTS]:
             for path in pathlib.Path(root).rglob("SKILL.md"):
                 name = re.search(r"^name: (.+)$", path.read_text(), re.M).group(1)
                 native_enabled = not re.search(r"^enabled: false$", path.read_text(), re.M)
@@ -211,6 +215,13 @@ for line in sys.stdin:
         if prompt != "hang-ack":
             response(request, {"disposition": "started"} if PI else {"turn": {"id": TURN, "status": "inProgress"}})
         threading.Thread(target=run, args=(prompt, count_turn()), daemon=True).start()
+    elif method in ("steer", "turn/steer"):
+        text = request["message"] if PI else request["params"]["input"][0]["text"]
+        rejected = text == "reject-guidance" or (not PI and request["params"]["expectedTurnId"] != TURN)
+        if rejected:
+            emit({"id": request["id"], **({"type": "response", "command": method, "success": False, "error": "guidance rejected"} if PI else {"error": {"code": -32602, "message": "guidance rejected"}})})
+        else:
+            response(request, {"disposition": "queued"} if PI else {"turnId": TURN})
     elif method in ("abort", "turn/interrupt"):
         CANCEL.set()
         if request.get("id") is not None:

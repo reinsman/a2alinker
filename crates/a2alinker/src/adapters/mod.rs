@@ -37,6 +37,12 @@ pub struct InteractionReply {
     pub response: Value,
 }
 
+#[derive(Debug)]
+pub struct Instruction {
+    pub text: String,
+    pub response: tokio::sync::oneshot::Sender<Result<()>>,
+}
+
 /// 原生协议统一成回答、公开思考、工具过程、普通进度和交互事件。
 /// 完整文本与增量文本分开，便于正确更新产物。
 #[derive(Debug)]
@@ -77,6 +83,9 @@ pub struct AdapterContext {
 pub trait AgentSession: Send {
     fn native_id(&self) -> &str;
     fn is_alive(&mut self) -> bool;
+    fn instructions(&self) -> Option<mpsc::Sender<Instruction>> {
+        None
+    }
     /// 宿主确认取消/终态前，终止进程组并等待直接子进程退出。
     async fn shutdown(&mut self) -> Result<()>;
     async fn run(

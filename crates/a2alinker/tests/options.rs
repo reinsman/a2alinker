@@ -62,6 +62,18 @@ fn configuration_rejects_unsecured_listeners_and_unsupported_parallelism() {
 }
 
 #[test]
+fn codex_sandbox_accepts_all_native_modes_and_rejects_unknown_values() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cfg = options(temp.path());
+    for mode in ["read-only", "workspace-write", "danger-full-access"] {
+        cfg.agent.sandbox = Some(mode.into());
+        cfg.validate().unwrap();
+    }
+    cfg.agent.sandbox = Some("unknown".into());
+    assert!(cfg.validate().is_err());
+}
+
+#[test]
 fn bearer_credentials_are_explicit_validated_and_omitted_from_debug_and_serialization() {
     let temp = tempfile::tempdir().unwrap();
     let mut options = options(temp.path());
